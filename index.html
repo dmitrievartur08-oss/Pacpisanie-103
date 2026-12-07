@@ -62,6 +62,7 @@ button {
 
 button:disabled {
   opacity: .6;
+  cursor: wait;
 }
 
 #status {
@@ -102,6 +103,7 @@ button:disabled {
   color: #9eafff;
   font-weight: bold;
   font-size: 13px;
+  white-space: nowrap;
 }
 
 .lesson-time {
@@ -122,13 +124,6 @@ button:disabled {
   padding: 40px 10px;
 }
 
-footer {
-  text-align: center;
-  color: #71809f;
-  font-size: 12px;
-  padding: 20px;
-}
-
 .error {
   background: #512b38;
   color: #ffdce5;
@@ -138,10 +133,18 @@ footer {
   display: none;
 }
 
+footer {
+  text-align: center;
+  color: #71809f;
+  font-size: 12px;
+  padding: 20px;
+}
+
 @media(max-width:500px) {
   header h1 {
     font-size: 25px;
   }
+
   .lesson {
     padding: 12px;
   }
@@ -160,6 +163,7 @@ footer {
 
   <div class="top">
     <div id="status">Загрузка расписания...</div>
+
     <button id="refresh" onclick="loadSchedule()">
       ↻ Обновить
     </button>
@@ -171,14 +175,16 @@ footer {
 </div>
 
 <footer>
-  Расписание группы 103 · Данные из Google Sheets
+  Расписание группы 103 · Google Sheets
+  <br><br>
+  Автообновление каждые 10 минут
 </footer>
 
 <script>
+
 const API_URL = "https://script.google.com/macros/s/AKfycbxbpwl5_XYNjjKKn3o8p_tOh7c0I85kL3WkIu1Hwatt74AnYAdDLk7aIfKmiYHCtEy0/exec";
 
 let loading = false;
-let callbackCounter = 0;
 
 function escapeHTML(value) {
   return String(value ?? "").replace(/[&<>"']/g, char => ({
@@ -190,7 +196,8 @@ function escapeHTML(value) {
   })[char]);
 }
 
-function loadSchedule() {
+async function loadSchedule() {
+
   if (loading) return;
 
   loading = true;
@@ -203,124 +210,143 @@ function loadSchedule() {
   button.textContent = "Загружаем...";
   error.style.display = "none";
 
-  const callback = "scheduleCallback" + (++callbackCounter);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 20000);
 
-  const script = document.createElement("script");
-  let finished = false;
+  try {
 
-  function cleanup() {
-    finished = true;
-    delete window[callback];
-    script.remove();
-    loading = false;
-    button.disabled = false;
-    button.textContent = "↻ Обновить";
-  }
+    const response = await fetch(
+      API_URL + "?_=" + Date.now(),
+      {
+        method: "GET",
+        cache: "no-store",
+        signal: controller.signal
+      }
+    );
 
-  const timeout = setTimeout(() => {
-    if (finished) return;
-    cleanup();
-    error.textContent =
-      "Не удалось загрузить расписание. Проверьте подключение к интернету и попробуйте ещё раз.";
-    error.style.display = "block";
-    status.textContent = "Ошибка загрузки";
-  }, 20000);
+    if (!response.ok) {
+      throw new Error("Ошибка сервера: " + response.status);
+    }
 
-  window[callback] = function(data) {
-    if (finished) return;
+    const data = await response.json();
 
-    clearTimeout(timeout);
-    cleanup();
     if (!data || !Array.isArray(data.lessons)) {
-      error.textContent = "Получены некорректные данные расписания.";
-      error.style.display = "block";
-      return;
+      throw new Error("Некорректный формат расписания");
     }
 
     renderSchedule(data);
 
+    const updateTime = data.updatedAt
+      ? new Date(data.updatedAt)
+      : new Date();
     status.textContent =
       "Последнее обновление: " +
-      new Date().toLocaleTimeString("ru-RU", {
+      updateTime.toLocaleTimeString("ru-RU", {
         hour: "2-digit",
         minute: "2-digit"
       });
-  };
 
-  script.onerror = function() {
-    if (finished) return;
+  } catch (err) {
 
-    clearTimeout(timeout);
-    cleanup();
+    console.error(err);
 
-    error.textContent = "Ошибка подключения к Google Sheets.";
+    error.textContent =
+      err.name === "AbortError"
+        ? "Сервер долго не отвечает. Попробуйте позже."
+        : "Не удалось загрузить расписание. " +
+          "Возможно, проблема с подключением к Google Apps Script.";
+
     error.style.display = "block";
     status.textContent = "Ошибка загрузки";
-  };
 
-  script.src = API_URL +
-    "?callback=" + callback +
-    "&_=" + Date.now();
+  } finally {
 
-  document.body.appendChild(script);
+    clearTimeout(timeout);
+    loading = false;
+    button.disabled = false;
+    button.textContent = "↻ Обновить";
+
+  }
 }
 
 function renderSchedule(data) {
+
   const container = document.getElementById("schedule");
+
   container.innerHTML = "";
 
   if (!data.lessons.length) {
+
     container.innerHTML =
       '<div class="empty">Пока занятий нет.</div>';
+
     return;
   }
 
   const days = {};
 
   data.lessons.forEach(lesson => {
+
     const day = lesson.day || "Другие занятия";
 
-    if (!days[day]) days[day] = [];
+    if (!days[day]) {
+      days[day] = [];
+    }
 
     days[day].push(lesson);
+
   });
 
   Object.entries(days).forEach(([day, lessons]) => {
+
     const section = document.createElement("section");
+
     section.className = "day";
 
     let html = <h2>${escapeHTML(day)}</h2>;
 
     lessons.forEach(lesson => {
+
       html += 
         <div class="lesson">
+
           <div class="lesson-info">
+
             <div class="lesson-subject">
-              ${escapeHTML(lesson.subject)}
+              ${escapeHTML(lesson.subject || "Предмет не указан")}
             </div>
+
             <div class="lesson-time">
               ${escapeHTML(lesson.time || "Время не указано")}
             </div>
+
           </div>
+
           <div class="lesson-number">
             ${lesson.number
               ? escapeHTML(lesson.number) + " пара"
               : ""}
           </div>
+
         </div>
       ;
+
     });
 
     section.innerHTML = html;
+
     container.appendChild(section);
+
   });
+
 }
 
-// Первая загрузка при открытии
+// Первая загрузка
 loadSchedule();
 
-// Автоматическое обновление раз в 10 минут
+// Автообновление каждые 10 минут
 setInterval(loadSchedule, 10 * 60 * 1000);
+
 </script>
 
 </body>
